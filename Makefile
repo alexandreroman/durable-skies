@@ -86,10 +86,13 @@ infra-logs: ## Follow Temporal dev server + Redis logs
 
 ##@ Stack (Docker)
 
+# The banner comes first: `docker compose up` stays attached and never returns, so
+# the URLs would otherwise be buried under the streaming container logs. Ctrl-C stops
+# the stack.
 .PHONY: app-up
 app-up: ## Bring up the full stack in Docker (Temporal + Redis + worker + API + frontend)
-	docker compose up -d
 	$(show_urls)
+	docker compose up
 
 .PHONY: app-down
 app-down: ## Tear down the whole Docker stack
