@@ -9,9 +9,9 @@ endif
 # compose.override.yml (auto-merged by docker compose) may remap the published
 # host ports so parallel workspaces never collide — it is generated per workspace
 # by `make worktree-ports` (Casper) or .cmux/post-create.sh (cmux). When present,
-# read the actual published ports straight from it so the banner and the host-side
-# `make dev` flow can never diverge from what docker binds. Otherwise fall back to
-# the conventional defaults.
+# read the actual published ports straight from it so `make endpoints` and the
+# host-side `make dev` flow can never diverge from what docker binds. Otherwise
+# fall back to the conventional defaults.
 ifneq (,$(wildcard compose.override.yml))
 FRONTEND_PORT      := $(shell sed -nE 's/.*"([0-9]+):3000".*/\1/p' compose.override.yml | head -n1)
 TEMPORAL_GRPC_PORT := $(shell sed -nE 's/.*"([0-9]+):7233".*/\1/p' compose.override.yml | head -n1)
@@ -28,13 +28,18 @@ API_PORT         ?= 8000
 TEMPORAL_UI_PORT ?= 8233
 endif
 
-# Banner listing where to reach the running components.
-define show_urls
-	@echo ""
-	@echo "The stack is up. Open:"
-	@echo "  Frontend           http://localhost:$(FRONTEND_PORT)"
-	@echo "  API                http://localhost:$(API_PORT)"
-	@echo "  Temporal dashboard http://localhost:$(TEMPORAL_UI_PORT)"
+# The workspace info panel mirrors `make endpoints`, so whichever command brought
+# the stack up or down leaves it telling the truth. The CLI is on PATH outside a
+# workspace too, hence the CASPER_WORKSPACE_ID test alongside it, and `|| true`
+# keeps a panel update from ever failing the target that asked for it.
+in-casper-workspace = [ -n "$$CASPER_WORKSPACE_ID" ] && command -v casper >/dev/null 2>&1
+
+define publish-endpoints
+$(in-casper-workspace) && $(MAKE) -s endpoints | casper info set - >/dev/null || true
+endef
+
+define clear-endpoints
+$(in-casper-workspace) && casper info clear >/dev/null || true
 endef
 
 ##@ App (host, hot reload)
@@ -47,7 +52,8 @@ install: ## Install backend and frontend dependencies
 .PHONY: dev
 dev: infra-up ## Run the frontend and backend in dev mode with hot-reload
 	@cd frontend && pnpm install --prefer-offline --silent
-	$(show_urls)
+	@$(MAKE) -s endpoints
+	@$(call publish-endpoints)
 	$(MAKE) -j3 worker-dev api-dev ui
 
 .PHONY: worker
@@ -79,6 +85,7 @@ infra-up: ## Start Temporal dev server + Redis (Temporal gRPC :7233, UI :8233, R
 .PHONY: infra-down
 infra-down: ## Stop Temporal dev server + Redis
 	docker compose stop temporal redis
+	@$(call clear-endpoints)
 
 .PHONY: infra-logs
 infra-logs: ## Follow Temporal dev server + Redis logs
@@ -86,17 +93,19 @@ infra-logs: ## Follow Temporal dev server + Redis logs
 
 ##@ Stack (Docker)
 
-# The banner comes first: `docker compose up` stays attached and never returns, so
+# The endpoints come first: `docker compose up` stays attached and never returns, so
 # the URLs would otherwise be buried under the streaming container logs. Ctrl-C stops
 # the stack.
 .PHONY: app-up
 app-up: ## Bring up the full stack in Docker (Temporal + Redis + worker + API + frontend)
-	$(show_urls)
+	@$(MAKE) -s endpoints
+	@$(call publish-endpoints)
 	docker compose up
 
 .PHONY: app-down
 app-down: ## Tear down the whole Docker stack
 	docker compose down
+	@$(call clear-endpoints)
 
 .PHONY: app-logs
 app-logs: ## Follow logs from every stack container
@@ -159,6 +168,23 @@ format: ## Format backend and frontend
 	$(MAKE) -C frontend format
 
 ##@ Helpers
+
+# Markdown on stdout, so the answer to "where is this app listening?" reads in a
+# terminal and pipes straight into the Casper info panel. printf pads every cell to
+# a fixed width so the pipes line up whatever the port digits — padding is
+# whitespace inside table cells, which Markdown ignores, so the panel is unaffected.
+# The ports come from the compose.override.yml readback above, so they follow any
+# CASPER_PORT remap. URLs stay in angle brackets: that is a CommonMark autolink, so
+# the panel links them without depending on GFM bare-URL autolinking.
+.PHONY: endpoints
+endpoints: ## Print this worktree's published endpoints as Markdown
+	@printf '%s\n' '# durable-skies' ''
+	@printf '| %-15s | %-24s |\n' \
+		'Service' 'Address' \
+		':--------------' ':-----------------------' \
+		'Dashboard' '<http://localhost:$(FRONTEND_PORT)>' \
+		'API' '<http://localhost:$(API_PORT)>' \
+		'Temporal Web UI' '<http://localhost:$(TEMPORAL_UI_PORT)>'
 
 .PHONY: help
 help: ## Show this help
